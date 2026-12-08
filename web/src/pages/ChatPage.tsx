@@ -371,13 +371,13 @@ function ChatWorkspace({ prompt, setPrompt, filter, setFilter }: {
     <aside className="chat-sessions" aria-label={t('sessions')}>
       <div className="chat-sessions-top">
         {canChat ? (
-          <Button type="primary" shape="round" icon={<PlusOutlined />} className="gemini-new-chat-btn" onClick={() => { navigate('/chat'); setSessionsOpen(false) }}>
+          <Button type="primary" icon={<PlusOutlined />} className="gemini-new-chat-btn" onClick={() => { navigate('/chat'); setSessionsOpen(false) }}>
             {t('newChat')}
           </Button>
         ) : <Typography.Text strong>{t('sessions')}</Typography.Text>}
         {wide && (
           <Tooltip title={t('sessions')}>
-            <Button type="text" shape="circle" size="small" icon={<MenuFoldOutlined />} aria-label={t('sessions')} onClick={toggleRail} />
+            <Button type="text" size="small" icon={<MenuFoldOutlined />} aria-label={t('sessions')} onClick={toggleRail} />
           </Tooltip>
         )}
       </div>
@@ -405,7 +405,7 @@ function ChatWorkspace({ prompt, setPrompt, filter, setFilter }: {
                   >
                     <Flex align="center" gap={8}>
                       <span className={`session-status-dot status-${status}`} aria-hidden />
-                      <Typography.Text ellipsis strong={s.id === sessionId} style={{ flex: 1, fontSize: 13.5 }}>
+                      <Typography.Text ellipsis strong={s.id === sessionId} style={{ flex: 1, fontSize: 13 }}>
                         {s.title || t(s.kind === 'task' ? 'taskSession' : 'chatSession')}
                       </Typography.Text>
                       <Typography.Text type="secondary" style={{ fontSize: 11, flex: 'none' }}>
@@ -444,18 +444,18 @@ function ChatWorkspace({ prompt, setPrompt, filter, setFilter }: {
             <Space style={{ minWidth: 0 }}>
               {(!wide || railCollapsed) && (
                 <Tooltip title={t('sessions')}>
-                  <Button type="text" shape="circle" icon={wide ? <MenuUnfoldOutlined /> : <MenuOutlined />} aria-label={t('sessions')} onClick={() => (wide ? toggleRail() : setSessionsOpen(true))} />
+                  <Button type="text" icon={wide ? <MenuUnfoldOutlined /> : <MenuOutlined />} aria-label={t('sessions')} onClick={() => (wide ? toggleRail() : setSessionsOpen(true))} />
                 </Tooltip>
               )}
               {(!wide || railCollapsed) && canChat && (
                 <Tooltip title={t('newChat')}>
-                  <Button type="text" shape="circle" icon={<PlusOutlined />} aria-label={t('newChat')} onClick={() => navigate('/chat')} />
+                  <Button type="text" icon={<PlusOutlined />} aria-label={t('newChat')} onClick={() => navigate('/chat')} />
                 </Tooltip>
               )}
               {session && (
                 <Space size={8} style={{ minWidth: 0 }}>
                   <GeminiSparkle size={18} active={isRunning} />
-                  <Typography.Text strong ellipsis style={{ fontSize: 15 }}>{session.title || t('chatSession')}</Typography.Text>
+                  <Typography.Text strong ellipsis style={{ fontSize: 14 }}>{session.title || t('chatSession')}</Typography.Text>
                   <SessionStatusTag value={isRunning ? 'running' : session.status} />
                 </Space>
               )}
@@ -467,12 +467,12 @@ function ChatWorkspace({ prompt, setPrompt, filter, setFilter }: {
         )}
 
         {sessionId && current.isError ? (
-          <Result status="warning" title={t('sessionGone')} subTitle={errText(current.error, t)} extra={<Button shape="round" onClick={() => navigate('/chat')}>{t('backToList')}</Button>} />
+          <Result status="warning" title={t('sessionGone')} subTitle={errText(current.error, t)} extra={<Button onClick={() => navigate('/chat')}>{t('backToList')}</Button>} />
         ) : sessionId && !session ? <Spin style={{ margin: 'auto' }} /> : !session ? (
-          <Flex vertical justify="center" gap={32} className="chat-welcome">
+          <Flex vertical justify="center" gap={22} className="chat-welcome">
             <div className="gemini-hero-head">
               <div className="gemini-greeting-row">
-                <GeminiSparkle size={38} active={busy} />
+                <GeminiSparkle size={28} active={busy} />
                 <Typography.Title level={1} className="gemini-greeting-title">
                   {locale === 'zh' ? `你好，${me.username}` : `Hello, ${me.username}`}
                 </Typography.Title>
@@ -485,7 +485,7 @@ function ChatWorkspace({ prompt, setPrompt, filter, setFilter }: {
                   <Composer value={prompt} onChange={setPrompt} onSubmit={startWith} disabled={busy} placeholder={t('chatPlaceholder')} inputRef={input}
                     meta={composerChips}
                     action={
-                      <Button type="primary" shape="circle" size="large" className="gemini-send-btn" icon={<ArrowUpOutlined />} aria-label={t('send')} loading={busy} disabled={!prompt.trim()} onClick={startWith} />
+                      <Button type="primary" className="gemini-send-btn" icon={<ArrowUpOutlined />} aria-label={t('send')} loading={busy} disabled={!prompt.trim()} onClick={startWith} />
                     } />
                 </div>
                 <Templates onPick={p => { setPrompt(p); input.current?.focus() }} />
@@ -505,10 +505,10 @@ function ChatWorkspace({ prompt, setPrompt, filter, setFilter }: {
                 {messages.isPending && <Spin />}
                 {messages.isError && <Alert type="error" showIcon title={errText(messages.error, t)} />}
                 {messages.isSuccess && rows.length === 0 && canSend && (
-                  <Flex vertical gap={24} className="chat-welcome">
+                  <Flex vertical gap={20} className="chat-welcome">
                     <div className="gemini-hero-head">
                       <div className="gemini-greeting-row">
-                        <GeminiSparkle size={32} />
+                        <GeminiSparkle size={26} />
                         <Typography.Title level={2} className="gemini-greeting-title">{t('welcomeTitle')}</Typography.Title>
                       </div>
                       <div className="gemini-greeting-sub">{t('templatesHint')}</div>
@@ -522,7 +522,7 @@ function ChatWorkspace({ prompt, setPrompt, filter, setFilter }: {
                 {isRunning && (
                   <div className="chat-indent gemini-thinking">
                     <Space size={10} style={{ color: token.colorTextSecondary }}>
-                      <GeminiSparkle size={20} active />
+                      <GeminiSparkle size={18} active />
                       <span>{t('thinking')}</span>
                     </Space>
                     <div className="gemini-shimmer" aria-hidden>
@@ -536,15 +536,15 @@ function ChatWorkspace({ prompt, setPrompt, filter, setFilter }: {
                 {error && <Alert className="chat-indent" type="error" showIcon title={error} />}
               </div>
             </div>
-            {away && <Button className="chat-latest" shape="round" size="small" icon={<ArrowDownOutlined />} onClick={scrollLatest}>{t('backToLatest')}</Button>}
+            {away && <Button className="chat-latest" size="small" icon={<ArrowDownOutlined />} onClick={scrollLatest}>{t('backToLatest')}</Button>}
             <div className="chat-composer-bar">
               <div className="welcome-composer chat-session-composer">
                 <Composer value={prompt} onChange={setPrompt} onSubmit={() => submit()} disabled={!canSend} inputRef={input}
                   placeholder={canSend ? t('chatPlaceholder') : isRunning ? t('runningInBackground') : t('chatReadonly')}
                   meta={composerChips}
                   action={canStop
-                    ? <Button danger shape="circle" size="large" className="gemini-send-btn" icon={<StopOutlined />} aria-label={t('stop')} onClick={stop} />
-                    : <Button type="primary" shape="circle" size="large" className="gemini-send-btn" icon={<ArrowUpOutlined />} aria-label={t('send')} disabled={!canSend || !prompt.trim()} onClick={() => submit()} />} />
+                    ? <Button danger className="gemini-send-btn" icon={<StopOutlined />} aria-label={t('stop')} onClick={stop} />
+                    : <Button type="primary" className="gemini-send-btn" icon={<ArrowUpOutlined />} aria-label={t('send')} disabled={!canSend || !prompt.trim()} onClick={() => submit()} />} />
               </div>
             </div>
           </>

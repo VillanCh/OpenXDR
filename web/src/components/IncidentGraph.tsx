@@ -1,21 +1,32 @@
 import { AimOutlined, CloseOutlined, CompressOutlined, RadarChartOutlined, SearchOutlined, StopOutlined, ZoomInOutlined, ZoomOutOutlined } from '@ant-design/icons'
 import { useQueryClient } from '@tanstack/react-query'
 import { App, Button, Flex, Popconfirm, Space, Tag, Tooltip, Typography, theme } from 'antd'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { importIntel, issueCommand, type Graph, type GraphNode } from '../api'
-import { errText } from './format'
+import { useTheme } from '../app/theme'
 import { useI18n } from '../i18n'
+import { errText } from './format'
+import { ArchitectureLegend, type LegendLinkItem, type LegendStateItem } from './iso/ArchitectureLegend'
+import { IsoDevice, IsoDeviceBadge, isoGridLines } from './iso/IsoDevice'
+import { deviceKindForIncidentNode, type DeviceKind } from './iso/deviceKinds'
 
 // 中间一列放进程、连接与文件：端点证据和流量证据在同一层
 const COLUMNS = ['asset', 'process', 'connection', 'file', 'alert'] as const
-const COL_X: Record<string, number> = { asset: 12, process: 268, connection: 268, file: 268, alert: 524 }
-const NODE_W = 220
+const COL_X: Record<string, number> = { asset: 14, process: 294, connection: 294, file: 294, alert: 574 }
+const NODE_W = 246
 const LEGEND = { asset: 'graphAsset', process: 'graphProcess', connection: 'graphConnection', file: 'graphFile', alert: 'graphAlert' } as const
+const LEGEND_ICON: Record<(typeof COLUMNS)[number], DeviceKind> = {
+  asset: 'edr',
+  process: 'worker',
+  connection: 'internet',
+  file: 'storage',
+  alert: 'attacker',
+}
 // 适配宽度时最多缩到这里：再小字就看不清了，放不下的部分拖动查看
 const MIN_FIT = 0.7
-const NODE_H = 36
-const GAP_Y = 48
+const NODE_H = 42
+const GAP_Y = 54
 
 // 按显示宽度截断：中日韩字符算两格，免得中文标签冲出节点框
 function clip(s: string, max: number) {
@@ -42,6 +53,7 @@ export function IncidentGraph({
   const { message } = App.useApp()
   const client = useQueryClient()
   const { token } = theme.useToken()
+  const { dark } = useTheme()
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [acting, setActing] = useState(false)
   const colors: Record<string, string> = {
@@ -51,8 +63,8 @@ export function IncidentGraph({
     file: token.cyan,
     alert: token.colorError,
   }
-  const nodes = graph?.nodes ?? []
-  const edges = graph?.edges ?? []
+  const nodes = useMemo(() => graph?.nodes ?? [], [graph?.nodes])
+  const edges = useMemo(() => graph?.edges ?? [], [graph?.edges])
   const columns: Record<string, GraphNode[]> = { asset: [], process: [], connection: [], file: [], alert: [] }
   for (const node of nodes) (columns[node.type] ?? columns.process).push(node)
 
@@ -71,7 +83,38 @@ export function IncidentGraph({
   const contentH = 20 + rows * GAP_Y
   // 缩放只按宽度适配，节点多时字不会被压小；高度跟着缩放后的内容走，最高 720，再多靠拖拽
   const [fitK, setFitK] = useState(1)
-  const height = Math.min(Math.max(contentH * fitK + 8, 160), 720)
+  const height = Math.min(Math.max(contentH * fitK + 8, 168), 720)
+
+  const gridD = useMemo(() => isoGridLines(-40, contentW + 40, -40, contentH + 40, 56), [contentW, contentH])
+  const legendKinds = useMemo(() => nodes.map(deviceKindForIncidentNode), [nodes])
+  const hasSpawned = useMemo(() => edges.some(e => e.rel === 'spawned'), [edges])
+
+  const legendLinks: LegendLinkItem[] = [
+    {
+      key: 'rel',
+      label: t('isoLinkEntityRel'),
+      description: t('isoLinkEntityRelDesc'),
+      color: token.colorTextSecondary,
+      arrow: false,
+    },
+    ...(hasSpawned
+      ? [
+          {
+            key: 'spawn',
+            label: t('isoLinkProcSpawn'),
+            description: t('isoLinkProcSpawnDesc'),
+            color: colors.process,
+            dash: '4 3',
+            arrow: false,
+          },
+        ]
+      : []),
+  ]
+  const legendStates: LegendStateItem[] = COLUMNS.filter(k => columns[k].length > 0).map(k => ({
+    key: k,
+    label: t(LEGEND[k]),
+    color: colors[k],
+  }))
 
   // 视图变换：滚轮缩放（以指针为中心）、拖拽平移；节点多时比滚动条好用
   const box = useRef<HTMLDivElement>(null)
@@ -120,78 +163,129 @@ export function IncidentGraph({
 
   return (
     <div>
-      <Flex justify="space-between" align="center" style={{ marginBottom: 12 }}>
-      <Space size={16} wrap>
-        {COLUMNS.filter(k => columns[k].length).map(k => (
-          <Space key={k} size={6}><span className="graph-legend" style={{ background: colors[k] }} /><Typography.Text type="secondary" style={{ fontSize: 12 }}>{t(LEGEND[k])}</Typography.Text></Space>
-        ))}
-        <Typography.Text type="secondary" style={{ fontSize: 12 }}>{t('graphClickNodeHint')}</Typography.Text>
-      </Space>
-      <Space.Compact size="small">
-        <Tooltip title={t('zoomIn')}><Button icon={<ZoomInOutlined />} onClick={() => zoom(1.25)} /></Tooltip>
-        <Tooltip title={t('zoomOut')}><Button icon={<ZoomOutOutlined />} onClick={() => zoom(0.8)} /></Tooltip>
-        <Tooltip title={t('zoomFit')}><Button icon={<CompressOutlined />} onClick={fit} /></Tooltip>
-      </Space.Compact>
+      <Flex justify="space-between" align="center" gap={8} wrap style={{ marginBottom: 10 }}>
+        <Space size={12} wrap>
+          {COLUMNS.filter(k => columns[k].length).map(k => (
+            <Space key={k} size={6}>
+              <IsoDeviceBadge kind={LEGEND_ICON[k]} accent={colors[k]} size={24} />
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>{t(LEGEND[k])}</Typography.Text>
+            </Space>
+          ))}
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>{t('graphClickNodeHint')}</Typography.Text>
+        </Space>
+        <Space size={8}>
+          <ArchitectureLegend
+            kinds={legendKinds}
+            links={legendLinks}
+            states={legendStates}
+            directionNote={t('isoDirectionIncident')}
+          />
+          <Space.Compact size="small">
+            <Tooltip title={t('zoomIn')}><Button icon={<ZoomInOutlined />} onClick={() => zoom(1.25)} /></Tooltip>
+            <Tooltip title={t('zoomOut')}><Button icon={<ZoomOutOutlined />} onClick={() => zoom(0.8)} /></Tooltip>
+            <Tooltip title={t('zoomFit')}><Button icon={<CompressOutlined />} onClick={fit} /></Tooltip>
+          </Space.Compact>
+        </Space>
       </Flex>
       <div
         ref={box}
-        style={{ height, overflow: 'hidden', cursor: drag.current ? 'grabbing' : 'grab', touchAction: 'none', borderRadius: 16, background: token.colorFillQuaternary, border: `1px solid ${token.colorBorderSecondary}` }}
-        onPointerDown={e => { dragMoved.current = false; drag.current = { x: e.clientX - view.x, y: e.clientY - view.y, sx: e.clientX, sy: e.clientY, moved: false }; e.currentTarget.setPointerCapture(e.pointerId) }}
+        style={{ height, overflow: 'hidden', cursor: drag.current ? 'grabbing' : 'grab', touchAction: 'none', borderRadius: 6, background: 'var(--iso-stage-bg)', border: `1px solid ${token.colorBorderSecondary}` }}
+        onPointerDown={e => { dragMoved.current = false; drag.current = { x: e.clientX - view.x, y: e.clientY - view.y, sx: e.clientX, sy: e.clientY, moved: false } }}
         onPointerMove={e => {
           const d = drag.current
           if (!d) return
-          if (Math.hypot(e.clientX - d.sx, e.clientY - d.sy) > 4) { d.moved = true; dragMoved.current = true }
+          if (!d.moved && Math.hypot(e.clientX - d.sx, e.clientY - d.sy) > 4) {
+            d.moved = true
+            dragMoved.current = true
+            try { e.currentTarget.setPointerCapture(e.pointerId) } catch { /* ignore */ }
+          }
           if (d.moved) setView(v => ({ ...v, x: e.clientX - d.x, y: e.clientY - d.y }))
         }}
         onPointerUp={() => { drag.current = null }}
+        onPointerCancel={() => { drag.current = null }}
       >
-      <svg width="100%" height={height}>
-        <g transform={`translate(${view.x} ${view.y}) scale(${view.k})`}>
-        {edges.map((e, i) => {
-          const from = pos.get(e.from)
-          const to = pos.get(e.to)
-          if (!from || !to) return null
-          const x1 = from.x + NODE_W
-          const y1 = from.y + NODE_H / 2
-          const x2 = to.x
-          const y2 = to.y + NODE_H / 2
-          const mx = (x1 + x2) / 2
-          const spawned = e.rel === 'spawned'
-          const activeEdge = selectedNode && (e.from === selectedNode.id || e.to === selectedNode.id)
-          // 父子进程在同一列，直连会压在节点上，绕到列右侧再回来
-          const d = spawned
-            ? `M ${x1} ${y1} C ${x1 + 40} ${y1}, ${x1 + 40} ${y2}, ${x2 + NODE_W} ${y2}`
-            : `M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}`
-          return <path key={i} d={d} fill="none" opacity={selectedNode && !activeEdge ? 0.3 : 1} stroke={activeEdge ? colors[selectedNode.type] ?? token.colorPrimary : spawned ? colors.process : token.colorBorder} strokeWidth={activeEdge ? 2.2 : 1.5} strokeDasharray={spawned ? '4 3' : undefined} />
-        })}
-        {nodes.map(node => {
-          const p = pos.get(node.id)
-          if (!p) return null
-          const label = clip(node.label, 31)
-          const c = colors[node.type] ?? token.colorBorder
-          const isSelected = selectedNode?.id === node.id
-          const dimmed = selectedNode && !connectedIds.has(node.id)
-          return (
-            <g
-              key={node.id}
-              style={{ cursor: 'pointer', opacity: dimmed ? 0.45 : 1, transition: 'opacity 0.15s ease' }}
-              onClick={e => {
-                e.stopPropagation()
-                if (dragMoved.current) { dragMoved.current = false; return }
-                setSelectedId(prev => (prev === node.id ? null : node.id))
-              }}
-            >
-              <rect x={p.x} y={p.y} width={NODE_W} height={NODE_H} rx={10} fill={token.colorBgContainer} stroke={isSelected ? c : token.colorBorder} strokeWidth={isSelected ? 2 : 1} />
-              <rect x={p.x} y={p.y} width={5} height={NODE_H} rx={2.5} fill={c} />
-              <text x={p.x + 14} y={p.y + 22} fill={token.colorText} fontSize={13} fontWeight={isSelected ? 600 : 400}>
-                <title>{node.label}</title>
-                {label}
-              </text>
-            </g>
-          )
-        })}
-        </g>
-      </svg>
+        <svg width="100%" height={height}>
+          <g transform={`translate(${view.x} ${view.y}) scale(${view.k})`}>
+            <path
+              d={gridD}
+              fill="none"
+              stroke={dark ? 'rgba(168, 199, 250, 0.06)' : 'rgba(15, 23, 42, 0.055)'}
+              strokeWidth={0.75}
+              pointerEvents="none"
+            />
+            {edges.map((e, i) => {
+              const from = pos.get(e.from)
+              const to = pos.get(e.to)
+              if (!from || !to) return null
+              const x1 = from.x + NODE_W
+              const y1 = from.y + NODE_H / 2
+              const x2 = to.x
+              const y2 = to.y + NODE_H / 2
+              const spawned = e.rel === 'spawned'
+              const activeEdge = selectedNode && (e.from === selectedNode.id || e.to === selectedNode.id)
+              const tan30 = 1 / Math.sqrt(3)
+              const f1 = (n: number) => Math.round(n * 10) / 10
+              let d: string
+              if (spawned) {
+                // 父子进程在同一列，使用纯矩形直折线从列右侧外绕
+                const busX = x1 + 16 + (i % 3) * 6
+                d = `M ${f1(x1)} ${f1(y1)} L ${f1(busX)} ${f1(y1)} L ${f1(busX)} ${f1(y2)} L ${f1(x2 + NODE_W)} ${f1(y2)}`
+              } else {
+                const dy = y2 - y1
+                const span = x2 - x1
+                const laneShift = ((i % 3) - 1) * 5
+                if (Math.abs(dy) < 1.5) {
+                  d = `M ${f1(x1)} ${f1(y1)} L ${f1(x2)} ${f1(y2)}`
+                } else {
+                  const diagDx = Math.abs(dy) / tan30
+                  if (diagDx <= span - 12) {
+                    const bx1 = x1 + (span - diagDx) / 2
+                    const bx2 = bx1 + diagDx
+                    d = `M ${f1(x1)} ${f1(y1)} L ${f1(bx1)} ${f1(y1)} L ${f1(bx2)} ${f1(y2)} L ${f1(x2)} ${f1(y2)}`
+                  } else {
+                    const busX = Math.max(x1 + 10, Math.min(x2 - 10, (x1 + x2) / 2 + laneShift))
+                    const dirY = dy > 0 ? 1 : -1
+                    const cx = Math.min(7, Math.abs(busX - x1) - 3, Math.abs(x2 - busX) - 3)
+                    const cy = Math.min(cx * tan30, Math.abs(dy) / 2 - 2)
+                    d = `M ${f1(x1)} ${f1(y1)} L ${f1(busX - cx)} ${f1(y1)} L ${f1(busX)} ${f1(y1 + dirY * cy)} L ${f1(busX)} ${f1(y2 - dirY * cy)} L ${f1(busX + cx)} ${f1(y2)} L ${f1(x2)} ${f1(y2)}`
+                  }
+                }
+              }
+              return <path key={i} d={d} fill="none" strokeLinejoin="round" opacity={selectedNode && !activeEdge ? 0.28 : 1} stroke={activeEdge ? colors[selectedNode.type] ?? token.colorPrimary : spawned ? colors.process : token.colorBorder} strokeWidth={activeEdge ? 2.2 : 1.5} strokeDasharray={spawned ? '4 3' : undefined} />
+            })}
+            {nodes.map(node => {
+              const p = pos.get(node.id)
+              if (!p) return null
+              const label = clip(node.label, 29)
+              const c = colors[node.type] ?? token.colorBorder
+              const kind = deviceKindForIncidentNode(node)
+              const isSelected = selectedNode?.id === node.id
+              const dimmed = selectedNode && !connectedIds.has(node.id)
+              return (
+                <g
+                  key={node.id}
+                  style={{ cursor: 'pointer', opacity: dimmed ? 0.42 : 1, transition: 'opacity 0.15s ease' }}
+                  onClick={e => {
+                    e.stopPropagation()
+                    if (dragMoved.current) { dragMoved.current = false; return }
+                    setSelectedId(prev => (prev === node.id ? null : node.id))
+                  }}
+                >
+                  <rect x={p.x} y={p.y} width={NODE_W} height={NODE_H} rx={6} fill={token.colorBgContainer} stroke={isSelected ? c : token.colorBorder} strokeWidth={isSelected ? 1.8 : 1} />
+                  <rect x={p.x} y={p.y} width={4} height={NODE_H} rx={2} fill={c} />
+                  <rect x={p.x + 9} y={p.y + 6} width={30} height={30} rx={5} fill={c} fillOpacity={0.09} />
+                  <g transform={`translate(${p.x + 24} ${p.y + 27})`}>
+                    <IsoDevice kind={kind} scale={0.5} accent={c} />
+                  </g>
+                  <text x={p.x + 46} y={p.y + 26} fill={token.colorText} fontSize={12.5} fontWeight={isSelected ? 600 : 450}>
+                    <title>{node.label}</title>
+                    {label}
+                  </text>
+                </g>
+              )
+            })}
+          </g>
+        </svg>
       </div>
       {selectedNode && (() => {
         const typeKey = LEGEND[selectedNode.type as keyof typeof LEGEND] ?? 'graphProcess'
@@ -240,13 +334,15 @@ export function IncidentGraph({
           }
         }
 
+        const c = colors[selectedNode.type] ?? token.colorPrimary
         return (
-          <div style={{ marginTop: 12, padding: '12px 14px', borderRadius: 12, background: 'rgba(138,180,248,0.06)', border: '1px solid rgba(138,180,248,0.2)', display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+          <div style={{ marginTop: 10, padding: '10px 12px', borderRadius: 6, background: token.colorFillQuaternary, border: `1px solid ${token.colorBorder}`, display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
             <Space size={8} wrap>
-              <Tag variant="filled" style={{ color: colors[selectedNode.type] ?? token.colorPrimary, borderColor: 'transparent' }}>
+              <IsoDeviceBadge kind={deviceKindForIncidentNode(selectedNode)} accent={c} size={28} />
+              <Tag variant="filled" style={{ color: c, borderColor: 'transparent' }}>
                 {t(typeKey)}
               </Tag>
-              <Typography.Text strong className="mono" copyable style={{ fontSize: 13 }}>
+              <Typography.Text strong className="mono" copyable style={{ fontSize: 12.5 }}>
                 {selectedNode.label}
               </Typography.Text>
               {selectedNode.id.startsWith('conn:') && (
