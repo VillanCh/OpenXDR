@@ -62,6 +62,7 @@ function MapLegendBar({ graph }: { graph?: AssetMap }) {
         label: t('isoLinkNS'),
         description: t('isoLinkNSDesc'),
         color: token.colorError,
+        dash: '7 2.5',
       })
     }
     if (present.has('annotated')) {
@@ -70,6 +71,7 @@ function MapLegendBar({ graph }: { graph?: AssetMap }) {
         label: t('isoLinkAnnotated'),
         description: t('isoLinkAnnotatedDesc'),
         color: token.colorPrimary,
+        dash: '8 2.5',
       })
     }
     if (present.has('ew')) {
@@ -78,6 +80,7 @@ function MapLegendBar({ graph }: { graph?: AssetMap }) {
         label: t('isoLinkEW'),
         description: t('isoLinkEWDesc'),
         color: dark ? '#78909c' : '#5f7287',
+        dash: '4.5 3.5',
       })
     }
     if (hasUnmanagedEdge) {
@@ -86,7 +89,7 @@ function MapLegendBar({ graph }: { graph?: AssetMap }) {
         label: t('mapLegendDiscovered'),
         description: t('nodeUnmanagedHint'),
         color: token.colorTextTertiary,
-        dash: '4 3',
+        dash: '2 3.5',
       })
     }
     return items

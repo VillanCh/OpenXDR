@@ -129,78 +129,112 @@ export function SurfaceGraph({ surface, hideLow, onPick }: { surface: AttackSurf
     [cards.length, width, height],
   )
 
-  // 等轴/直角直折线（无贝塞尔曲线）：高度差适合时走水平 + 30° 等轴斜线 + 水平，跨度大时走错列直角通道
+  // 错列直折线（无曲线、不重叠）：同源多边错开出线 Y，同列间隔内为每条边分配独立交错母线 X
   const TAN30 = 1 / Math.sqrt(3)
   const f1 = (n: number) => Math.round(n * 10) / 10
-  const lines = paths.flatMap((p, idx) => {
+  const resolved = paths.flatMap(p => {
     const src = cardOf.get(p.from)
     const dst = cardOf.get(p.assetId)
     const row = dst?.rows.findIndex(r => `${r.proto}/${r.port}` === p.service) ?? -1
     if (!src || !dst || row < 0) return []
+    return [{ p, src, dst, row, e: dst.rows[row] }]
+  })
+
+  // 统计同一源节点同向出边序号，沿卡片顶栏边缘错开起点 Y
+  const outGroups = new Map<string, typeof resolved>()
+  const gutterGroups = new Map<string, typeof resolved>()
+  for (const item of resolved) {
+    const dir = item.src.box.col < item.dst.box.col ? 'R' : item.src.box.col > item.dst.box.col ? 'L' : 'S'
+    const oKey = `${item.src.id}:${dir}`
+    const oList = outGroups.get(oKey) ?? []
+    oList.push(item)
+    outGroups.set(oKey, oList)
+
+    const gKey = dir === 'S' ? `S:${item.src.box.col}` : `${Math.min(item.src.box.col, item.dst.box.col)}-${Math.max(item.src.box.col, item.dst.box.col)}`
+    const gList = gutterGroups.get(gKey) ?? []
+    gList.push(item)
+    gutterGroups.set(gKey, gList)
+  }
+  for (const list of outGroups.values()) {
+    list.sort((a, b) => (a.dst.box.y + a.row * ROW_H) - (b.dst.box.y + b.row * ROW_H))
+  }
+  for (const list of gutterGroups.values()) {
+    list.sort((a, b) => (a.src.box.y + a.dst.box.y + a.row * ROW_H) - (b.src.box.y + b.dst.box.y + b.row * ROW_H))
+  }
+
+  const lines = resolved.map(item => {
+    const { p, src, dst, row, e } = item
+    const dir = src.box.col < dst.box.col ? 'R' : src.box.col > dst.box.col ? 'L' : 'S'
+    const oList = outGroups.get(`${src.id}:${dir}`)!
+    const oSlot = oList.indexOf(item)
+    const oShift = (oSlot - (oList.length - 1) / 2) * 8
+
+    const gKey = dir === 'S' ? `S:${src.box.col}` : `${Math.min(src.box.col, dst.box.col)}-${Math.max(src.box.col, dst.box.col)}`
+    const gList = gutterGroups.get(gKey)!
+    const gSlot = gList.indexOf(item)
+    const gNorm = gList.length > 1 ? gSlot / (gList.length - 1) - 0.5 : 0
+
     const ty = dst.box.y + HEAD_H + row * ROW_H + ROW_H / 2
-    const sy = src.box.y + (src.rows.length ? HEAD_H / 2 : PILL_H / 2)
-    const laneOffset = ((idx % 5) - 2) * 8
+    const syBase = src.box.y + (src.rows.length ? HEAD_H / 2 : PILL_H / 2)
+    const sy = syBase + oShift
     let d: string
     if (src.box.col < dst.box.col) {
       const sx = src.box.x + src.box.w
-      const tx = dst.box.x - 3
+      const tx = dst.box.x - 4
       const dy = ty - sy
       const span = tx - sx
       if (Math.abs(dy) < 1.5) {
         d = `M${f1(sx)},${f1(sy)} L${f1(tx)},${f1(ty)}`
       } else {
-        // 优先尝试与背景 30° 等轴网格同向的斜线段
+        const usable = Math.max(24, span - 32)
+        const busX = sx + span / 2 + gNorm * Math.min(usable * 0.72, 44)
         const diagDx = Math.abs(dy) / TAN30
-        if (diagDx <= span - 24) {
-          const midX = sx + span / 2 + laneOffset * 0.4
-          const x1 = Math.max(sx + 10, Math.min(tx - 10 - diagDx, midX - diagDx / 2))
+        if (diagDx <= span - 30 && gList.length <= 2) {
+          const x1 = Math.max(sx + 12, Math.min(tx - 12 - diagDx, busX - diagDx / 2))
           const x2 = x1 + diagDx
           d = `M${f1(sx)},${f1(sy)} L${f1(x1)},${f1(sy)} L${f1(x2)},${f1(ty)} L${f1(tx)},${f1(ty)}`
         } else {
-          // 跨度较大时走垂直母线 + 10px 30° 等轴倒角折线（纯直线段）
-          const busX = Math.max(sx + 18, Math.min(tx - 18, sx + span / 2 + laneOffset))
           const dirY = dy > 0 ? 1 : -1
-          const cx = Math.min(10, Math.abs(busX - sx) - 4, Math.abs(tx - busX) - 4)
+          const cx = Math.min(9, Math.abs(busX - sx) - 5, Math.abs(tx - busX) - 5)
           const cy = Math.min(cx * TAN30, Math.abs(dy) / 2 - 2)
           d = `M${f1(sx)},${f1(sy)} L${f1(busX - cx)},${f1(sy)} L${f1(busX)},${f1(sy + dirY * cy)} L${f1(busX)},${f1(ty - dirY * cy)} L${f1(busX + cx)},${f1(ty)} L${f1(tx)},${f1(ty)}`
         }
       }
     } else if (src.box.col > dst.box.col) {
       const sx = src.box.x
-      const tx = dst.box.x + dst.box.w + 3
+      const tx = dst.box.x + dst.box.w + 4
       const dy = ty - sy
       const span = sx - tx
       if (Math.abs(dy) < 1.5) {
         d = `M${f1(sx)},${f1(sy)} L${f1(tx)},${f1(ty)}`
       } else {
-        const diagDx = Math.abs(dy) / TAN30
-        if (diagDx <= span - 24) {
-          const midX = tx + span / 2 + laneOffset * 0.4
-          const x1 = Math.min(sx - 10, Math.max(tx + 10 + diagDx, midX + diagDx / 2))
-          const x2 = x1 - diagDx
-          d = `M${f1(sx)},${f1(sy)} L${f1(x1)},${f1(sy)} L${f1(x2)},${f1(ty)} L${f1(tx)},${f1(ty)}`
-        } else {
-          const busX = Math.min(sx - 18, Math.max(tx + 18, tx + span / 2 + laneOffset))
-          const dirY = dy > 0 ? 1 : -1
-          const cx = Math.min(10, Math.abs(sx - busX) - 4, Math.abs(busX - tx) - 4)
-          const cy = Math.min(cx * TAN30, Math.abs(dy) / 2 - 2)
-          d = `M${f1(sx)},${f1(sy)} L${f1(busX + cx)},${f1(sy)} L${f1(busX)},${f1(sy + dirY * cy)} L${f1(busX)},${f1(ty - dirY * cy)} L${f1(busX - cx)},${f1(ty)} L${f1(tx)},${f1(ty)}`
-        }
+        const usable = Math.max(24, span - 32)
+        const busX = tx + span / 2 + gNorm * Math.min(usable * 0.72, 44)
+        const dirY = dy > 0 ? 1 : -1
+        const cx = Math.min(9, Math.abs(sx - busX) - 5, Math.abs(busX - tx) - 5)
+        const cy = Math.min(cx * TAN30, Math.abs(dy) / 2 - 2)
+        d = `M${f1(sx)},${f1(sy)} L${f1(busX + cx)},${f1(sy)} L${f1(busX)},${f1(sy + dirY * cy)} L${f1(busX)},${f1(ty - dirY * cy)} L${f1(busX - cx)},${f1(ty)} L${f1(tx)},${f1(ty)}`
       }
     } else {
-      // 同栏回环：纯矩形直折线从左侧外绕
       const sx = src.box.x
-      const tx = dst.box.x - 3
-      const busX = Math.min(sx, tx) - 24 - (idx % 3) * 8
+      const tx = dst.box.x - 4
+      const busX = Math.min(sx, tx) - 18 - gSlot * 10
       d = `M${f1(sx)},${f1(sy)} L${f1(busX)},${f1(sy)} L${f1(busX)},${f1(ty)} L${f1(tx)},${f1(ty)}`
     }
-    const e = dst.rows[row]
     const key = `${p.from}>${p.assetId}>${p.service}`
-    const on = !hover || hover === key || hover === `${p.assetId}>${p.service}` || hover === p.from
+    const isHover = hover === key || hover === `${p.assetId}>${p.service}` || hover === p.from
+    const on = !hover || isHover
     const kind = p.from === 'internet' ? 'pub' : e.service.risk
     const color = p.from === 'internet' ? token.colorError : riskColor(e.service.risk)
-    const dashed = src.peer?.kind === 'discovered' ? '5 4' : undefined
-    return [{ key, d, color, kind, dashed, w: Math.min(4.8, 1.2 + Math.log10(p.count + 1)), on }]
+    // 柔化线型：未纳管走细点线，常规内网路径走克制虚线，公网/高危走纤细柔和实线（不再使用厚重粗条）
+    const dashed =
+      src.peer?.kind === 'discovered'
+        ? '2.5 3.5'
+        : p.from === 'internet' || e.service.risk === 'high'
+          ? '7 2.5'
+          : '4.5 3.5'
+    const w = Math.min(2.15, 1.3 + Math.log10(p.count + 1) * 0.17) * (isHover ? 1.25 : 1)
+    return { key, d, color, kind, dashed, w, on, isHover }
   })
 
   if (!cards.length) {
@@ -250,14 +284,14 @@ export function SurfaceGraph({ surface, hideLow, onPick }: { surface: AttackSurf
                 key={k}
                 id={`surface-arrow-${k}`}
                 viewBox="0 0 10 10"
-                refX={8.5}
+                refX={8}
                 refY={5}
-                markerWidth={8}
-                markerHeight={8}
+                markerWidth={6.5}
+                markerHeight={6.5}
                 markerUnits="userSpaceOnUse"
                 orient="auto-start-reverse"
               >
-                <path d="M0,1 L9,5 L0,9 z" fill={col} />
+                <path d="M1,1.5 L8.5,5 L1,8.5 z" fill={col} fillOpacity={0.82} />
               </marker>
             ))}
           </defs>
@@ -269,17 +303,28 @@ export function SurfaceGraph({ surface, hideLow, onPick }: { surface: AttackSurf
           />
           <g transform="translate(40,0)">
             {lines.map(l => (
-              <path
-                key={l.key}
-                d={l.d}
-                fill="none"
-                stroke={l.color}
-                strokeWidth={l.w}
-                strokeLinejoin="round"
-                strokeDasharray={l.dashed}
-                strokeOpacity={l.on ? 0.82 : 0.1}
-                markerEnd={`url(#surface-arrow-${l.kind})`}
-              />
+              <g key={l.key}>
+                <path
+                  d={l.d}
+                  fill="none"
+                  stroke="var(--iso-stage-bg)"
+                  strokeWidth={l.w + 3}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeOpacity={l.on ? 0.85 : 0}
+                />
+                <path
+                  d={l.d}
+                  fill="none"
+                  stroke={l.color}
+                  strokeWidth={l.w}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeDasharray={l.dashed}
+                  strokeOpacity={l.on ? (l.isHover ? 0.95 : 0.68) : 0.12}
+                  markerEnd={`url(#surface-arrow-${l.kind})`}
+                />
+              </g>
             ))}
           </g>
         </svg>

@@ -210,18 +210,21 @@ function SurfaceLegend({ s, hideLow }: { s?: AttackSurface; hideLow: boolean }) 
           label: t('isoLinkPublicExposure'),
           description: t('isoLinkPublicExposureDesc'),
           color: token.colorError,
+          dash: '7 2.5',
         },
         {
           key: 'high',
           label: t('isoLinkHighRisk'),
           description: t('isoLinkHighRiskDesc'),
           color: token.colorWarning,
+          dash: '7 2.5',
         },
         {
           key: 'normal',
           label: t('isoLinkMedLowRisk'),
           description: t('isoLinkMedLowRiskDesc'),
           color: token.colorInfo,
+          dash: '4.5 3.5',
         },
       ]}
       states={[

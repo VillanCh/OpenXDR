@@ -13,7 +13,7 @@ import { deviceKindForIncidentNode, type DeviceKind } from './iso/deviceKinds'
 
 // 中间一列放进程、连接与文件：端点证据和流量证据在同一层
 const COLUMNS = ['asset', 'process', 'connection', 'file', 'alert'] as const
-const COL_X: Record<string, number> = { asset: 14, process: 294, connection: 294, file: 294, alert: 574 }
+const COL_X: Record<string, number> = { asset: 14, process: 316, connection: 316, file: 316, alert: 618 }
 const NODE_W = 246
 const LEGEND = { asset: 'graphAsset', process: 'graphProcess', connection: 'graphConnection', file: 'graphFile', alert: 'graphAlert' } as const
 const LEGEND_ICON: Record<(typeof COLUMNS)[number], DeviceKind> = {
@@ -213,46 +213,89 @@ export function IncidentGraph({
               strokeWidth={0.75}
               pointerEvents="none"
             />
-            {edges.map((e, i) => {
-              const from = pos.get(e.from)
-              const to = pos.get(e.to)
-              if (!from || !to) return null
-              const x1 = from.x + NODE_W
-              const y1 = from.y + NODE_H / 2
-              const x2 = to.x
-              const y2 = to.y + NODE_H / 2
-              const spawned = e.rel === 'spawned'
-              const activeEdge = selectedNode && (e.from === selectedNode.id || e.to === selectedNode.id)
+            {(() => {
               const tan30 = 1 / Math.sqrt(3)
               const f1 = (n: number) => Math.round(n * 10) / 10
-              let d: string
-              if (spawned) {
-                // 父子进程在同一列，使用纯矩形直折线从列右侧外绕
-                const busX = x1 + 16 + (i % 3) * 6
-                d = `M ${f1(x1)} ${f1(y1)} L ${f1(busX)} ${f1(y1)} L ${f1(busX)} ${f1(y2)} L ${f1(x2 + NODE_W)} ${f1(y2)}`
-              } else {
-                const dy = y2 - y1
-                const span = x2 - x1
-                const laneShift = ((i % 3) - 1) * 5
-                if (Math.abs(dy) < 1.5) {
-                  d = `M ${f1(x1)} ${f1(y1)} L ${f1(x2)} ${f1(y2)}`
+              const valid = edges.flatMap((e, i) => {
+                const from = pos.get(e.from)
+                const to = pos.get(e.to)
+                return from && to ? [{ e, i, from, to }] : []
+              })
+              const outByFrom = new Map<string, typeof valid>()
+              const inByTo = new Map<string, typeof valid>()
+              const bySpan = new Map<string, typeof valid>()
+              for (const item of valid) {
+                const kOut = item.e.from
+                outByFrom.set(kOut, [...(outByFrom.get(kOut) ?? []), item])
+                const kIn = item.e.to
+                inByTo.set(kIn, [...(inByTo.get(kIn) ?? []), item])
+                const kSpan = item.e.rel === 'spawned' ? 'spawn' : `${item.from.x}->${item.to.x}`
+                bySpan.set(kSpan, [...(bySpan.get(kSpan) ?? []), item])
+              }
+              for (const list of outByFrom.values()) list.sort((a, b) => a.to.y - b.to.y)
+              for (const list of inByTo.values()) list.sort((a, b) => a.from.y - b.from.y)
+              for (const list of bySpan.values()) list.sort((a, b) => (a.from.y + a.to.y) - (b.from.y + b.to.y))
+
+              return valid.map(item => {
+                const { e, i, from, to } = item
+                const spawned = e.rel === 'spawned'
+                const oList = outByFrom.get(e.from)!
+                const iList = inByTo.get(e.to)!
+                const sList = bySpan.get(spawned ? 'spawn' : `${from.x}->${to.x}`)!
+                const oRank = oList.indexOf(item) - (oList.length - 1) / 2
+                const iRank = iList.indexOf(item) - (iList.length - 1) / 2
+                const sNorm = sList.length > 1 ? sList.indexOf(item) / (sList.length - 1) - 0.5 : 0
+
+                const x1 = from.x + NODE_W
+                const y1 = from.y + NODE_H / 2 + Math.max(-12, Math.min(12, oRank * 5.5))
+                const x2 = to.x
+                const y2 = to.y + NODE_H / 2 + Math.max(-12, Math.min(12, iRank * 5.5))
+                const activeEdge = selectedNode && (e.from === selectedNode.id || e.to === selectedNode.id)
+
+                let d: string
+                if (spawned) {
+                  const busX = x1 + 14 + sList.indexOf(item) * 8
+                  d = `M ${f1(x1)} ${f1(y1)} L ${f1(busX)} ${f1(y1)} L ${f1(busX)} ${f1(y2)} L ${f1(x2 + NODE_W)} ${f1(y2)}`
                 } else {
-                  const diagDx = Math.abs(dy) / tan30
-                  if (diagDx <= span - 12) {
-                    const bx1 = x1 + (span - diagDx) / 2
-                    const bx2 = bx1 + diagDx
-                    d = `M ${f1(x1)} ${f1(y1)} L ${f1(bx1)} ${f1(y1)} L ${f1(bx2)} ${f1(y2)} L ${f1(x2)} ${f1(y2)}`
+                  const dy = y2 - y1
+                  const span = x2 - x1
+                  const busX = x1 + span / 2 + sNorm * Math.min(span - 22, 34)
+                  if (Math.abs(dy) < 1.5) {
+                    d = `M ${f1(x1)} ${f1(y1)} L ${f1(x2)} ${f1(y2)}`
                   } else {
-                    const busX = Math.max(x1 + 10, Math.min(x2 - 10, (x1 + x2) / 2 + laneShift))
                     const dirY = dy > 0 ? 1 : -1
-                    const cx = Math.min(7, Math.abs(busX - x1) - 3, Math.abs(x2 - busX) - 3)
-                    const cy = Math.min(cx * tan30, Math.abs(dy) / 2 - 2)
+                    const cx = Math.min(6, Math.abs(busX - x1) - 3, Math.abs(x2 - busX) - 3)
+                    const cy = Math.min(cx * tan30, Math.abs(dy) / 2 - 1.5)
                     d = `M ${f1(x1)} ${f1(y1)} L ${f1(busX - cx)} ${f1(y1)} L ${f1(busX)} ${f1(y1 + dirY * cy)} L ${f1(busX)} ${f1(y2 - dirY * cy)} L ${f1(busX + cx)} ${f1(y2)} L ${f1(x2)} ${f1(y2)}`
                   }
                 }
-              }
-              return <path key={i} d={d} fill="none" strokeLinejoin="round" opacity={selectedNode && !activeEdge ? 0.28 : 1} stroke={activeEdge ? colors[selectedNode.type] ?? token.colorPrimary : spawned ? colors.process : token.colorBorder} strokeWidth={activeEdge ? 2.2 : 1.5} strokeDasharray={spawned ? '4 3' : undefined} />
-            })}
+                const stroke = activeEdge ? colors[selectedNode.type] ?? token.colorPrimary : spawned ? colors.process : token.colorTextTertiary
+                const width = activeEdge ? 1.9 : 1.3
+                return (
+                  <g key={i}>
+                    <path
+                      d={d}
+                      fill="none"
+                      stroke="var(--iso-stage-bg)"
+                      strokeWidth={width + 2.8}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      opacity={selectedNode && !activeEdge ? 0 : 0.85}
+                    />
+                    <path
+                      d={d}
+                      fill="none"
+                      stroke={stroke}
+                      strokeWidth={width}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      strokeDasharray={spawned ? '2.5 3.5' : activeEdge ? undefined : '5 3.5'}
+                      opacity={selectedNode && !activeEdge ? 0.2 : activeEdge ? 0.92 : 0.62}
+                    />
+                  </g>
+                )
+              })
+            })()}
             {nodes.map(node => {
               const p = pos.get(node.id)
               if (!p) return null

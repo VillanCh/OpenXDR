@@ -108,12 +108,17 @@ function fromIso(p: IsoPoint): Pt {
   return { x: (p.u - p.v) * ISO_X, y: (p.u + p.v) * ISO_Y }
 }
 
-function isoPort(node: SimNode, side: IsoSide, extraScreen = 0): IsoPoint {
+function isoPort(node: SimNode, side: IsoSide, extraScreen = 0, tangentShift = 0): IsoPoint {
   const c = toIso({ x: node.x!, y: node.y! })
   // 等轴菱形底座四个边中点在 (u, v) 空间恰好距离中心 h = px / (2 * ISO_X)
   const h = node.px / (2 * ISO_X) + extraScreen / (2 * ISO_Y)
   const d = ISO_DIR[side]
-  return { u: c.u + d.u * h, v: c.v + d.v * h }
+  // 同一端口多条连线沿底座边线切向错开，避免起终点堆叠
+  const alongU = d.u !== 0
+  return {
+    u: c.u + d.u * h + (alongU ? 0 : tangentShift),
+    v: c.v + d.v * h + (alongU ? tangentShift : 0),
+  }
 }
 
 function simplifyIso(pts: IsoPoint[]): IsoPoint[] {
@@ -164,31 +169,134 @@ function segIntersectsBox(a: Pt, b: Pt, x0: number, y0: number, x1: number, y1: 
   return t0 <= t1
 }
 
-// 纯直线等轴折线（M / L）：严格沿 30° 等轴矩形 u / v 同方向绘制，无贝塞尔曲线
-function isoPolylinePath(isoPoints: IsoPoint[]): string {
-  const pts = isoPoints.map(fromIso)
-  const f = (n: number) => Math.round(n * 10) / 10
-  return pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${f(p.x)},${f(p.y)}`).join(' ')
+function segsCross(a: Pt, b: Pt, c: Pt, d: Pt): boolean {
+  const cross = (o: Pt, p: Pt, q: Pt) => (p.x - o.x) * (q.y - o.y) - (p.y - o.y) * (q.x - o.x)
+  const d1 = cross(a, b, c)
+  const d2 = cross(a, b, d)
+  const d3 = cross(c, d, a)
+  const d4 = cross(c, d, b)
+  return ((d1 > 1e-3 && d2 < -1e-3) || (d1 < -1e-3 && d2 > 1e-3)) &&
+    ((d3 > 1e-3 && d4 < -1e-3) || (d3 < -1e-3 && d4 > 1e-3))
 }
 
-// 为整张拓扑图规划不重叠、避让节点底座与机身的等轴直折线路径
-function routeIsoLinks(nodes: SimNode[], links: SimLink[]): string[] {
-  const obstacles = nodes.map(n => ({
-    id: n.node.id,
-    // 覆盖底座菱形与 3D 机箱主体区域
-    x0: n.x! - n.px * 0.78,
-    y0: n.y! - 46 * n.deviceScale,
-    x1: n.x! + n.px * 0.78,
-    y1: n.y! + n.py * 0.85,
-  }))
-  const portUse = new Map<string, number>()
-  const segUse = new Map<string, number>()
-
-  const quantSeg = (a: IsoPoint, b: IsoPoint) => {
-    const ka = `${Math.round(a.u * 4)},${Math.round(a.v * 4)}`
-    const kb = `${Math.round(b.u * 4)},${Math.round(b.v * 4)}`
-    return ka < kb ? `${ka}|${kb}` : `${kb}|${ka}`
+// 严格沿 30° 等轴矩形 u / v 轴向的直折线，仅在折角处做 4.5px 微圆角（参考 FireBreak roundedPath），保持直线感同时避免生硬尖刺
+function isoPolylinePath(isoPoints: IsoPoint[], cornerRadius = 4.5): string {
+  const pts = isoPoints.map(fromIso)
+  const f = (n: number) => Math.round(n * 10) / 10
+  if (pts.length < 3) {
+    return pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${f(p.x)},${f(p.y)}`).join(' ')
   }
+  let d = `M${f(pts[0].x)},${f(pts[0].y)}`
+  for (let i = 1; i < pts.length - 1; i++) {
+    const prev = pts[i - 1]
+    const curr = pts[i]
+    const next = pts[i + 1]
+    const lin = Math.hypot(curr.x - prev.x, curr.y - prev.y)
+    const lout = Math.hypot(next.x - curr.x, next.y - curr.y)
+    const r = Math.min(cornerRadius, lin * 0.38, lout * 0.38)
+    if (r < 0.8) {
+      d += ` L${f(curr.x)},${f(curr.y)}`
+      continue
+    }
+    const ax = curr.x - ((curr.x - prev.x) / lin) * r
+    const ay = curr.y - ((curr.y - prev.y) / lin) * r
+    const bx = curr.x + ((next.x - curr.x) / lout) * r
+    const by = curr.y + ((next.y - curr.y) / lout) * r
+    // 用短切角直线段（M/L）过渡折角，不产生大弧度曲线同时柔化尖角
+    d += ` L${f(ax)},${f(ay)} L${f(bx)},${f(by)}`
+  }
+  const last = pts[pts.length - 1]
+  return `${d} L${f(last.x)},${f(last.y)}`
+}
+
+// 检测同轴重合线段并将平行线沿正交等轴方向推开交错排布（参考 FireBreak laneOffsets）
+function separateParallelLanes(routes: IsoPoint[][]): IsoPoint[][] {
+  type SegRef = { routeIdx: number; segIdx: number; axis: 'u' | 'v'; coord: number; min: number; max: number }
+  const segs: SegRef[] = []
+  routes.forEach((pts, routeIdx) => {
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1]
+      const b = pts[i]
+      if (Math.abs(a.v - b.v) < 0.02 && Math.abs(a.u - b.u) > 0.05) {
+        segs.push({ routeIdx, segIdx: i - 1, axis: 'u', coord: (a.v + b.v) / 2, min: Math.min(a.u, b.u), max: Math.max(a.u, b.u) })
+      } else if (Math.abs(a.u - b.u) < 0.02 && Math.abs(a.v - b.v) > 0.05) {
+        segs.push({ routeIdx, segIdx: i - 1, axis: 'v', coord: (a.u + b.u) / 2, min: Math.min(a.v, b.v), max: Math.max(a.v, b.v) })
+      }
+    }
+  })
+
+  // 计算每条中间线段（不移动起止端口，仅推移中间通道）需要让出的正交偏移量
+  const laneGap = 0.14
+  const segShift = new Map<string, number>()
+  const visited = new Set<number>()
+  for (let i = 0; i < segs.length; i++) {
+    if (visited.has(i)) continue
+    const base = segs[i]
+    const cluster = [i]
+    visited.add(i)
+    for (let j = i + 1; j < segs.length; j++) {
+      if (visited.has(j)) continue
+      const other = segs[j]
+      if (other.axis !== base.axis) continue
+      if (Math.abs(other.coord - base.coord) > 0.13) continue
+      if (Math.min(base.max, other.max) - Math.max(base.min, other.min) > 0.08) {
+        cluster.push(j)
+        visited.add(j)
+      }
+    }
+    if (cluster.length > 1) {
+      cluster.sort((a, b) => segs[a].routeIdx - segs[b].routeIdx)
+      cluster.forEach((idx, rank) => {
+        const s = segs[idx]
+        const delta = (rank - (cluster.length - 1) / 2) * laneGap
+        segShift.set(`${s.routeIdx}:${s.segIdx}`, delta)
+      })
+    }
+  }
+
+  return routes.map((pts, rIdx) => {
+    if (pts.length <= 2) return pts
+    const shifted = pts.map(p => ({ ...p }))
+    for (let sIdx = 0; sIdx < pts.length - 1; sIdx++) {
+      const delta = segShift.get(`${rIdx}:${sIdx}`)
+      if (!delta) continue
+      // 首尾端口保持锚定，仅对非端点折点应用平行通道错位
+      const a = pts[sIdx]
+      const b = pts[sIdx + 1]
+      const alongU = Math.abs(a.v - b.v) < 0.02
+      if (sIdx > 0) {
+        if (alongU) shifted[sIdx].v += delta
+        else shifted[sIdx].u += delta
+      }
+      if (sIdx + 1 < pts.length - 1) {
+        if (alongU) shifted[sIdx + 1].v += delta
+        else shifted[sIdx + 1].u += delta
+      }
+    }
+    return simplifyIso(shifted)
+  })
+}
+
+// 为整张拓扑图规划不重叠、避让节点底座/机身/标签并适当交错的等轴直折线路径
+function routeIsoLinks(nodes: SimNode[], links: SimLink[]): string[] {
+  const bodyObstacles = nodes.map(n => ({
+    id: n.node.id,
+    x0: n.x! - n.px * 0.84,
+    y0: n.y! - 48 * n.deviceScale,
+    x1: n.x! + n.px * 0.84,
+    y1: n.y! + n.py * 0.9,
+  }))
+  const labelObstacles = nodes.map(n => ({
+    id: n.node.id,
+    x0: n.x! - 58,
+    y0: n.y! + n.py + 5,
+    x1: n.x! + 58,
+    y1: n.y! + n.py + 35,
+  }))
+
+  const portUse = new Map<string, number>()
+  const placedScreenSegs: { a: Pt; b: Pt; src: string; dst: string }[] = []
+  const placedIsoSegs: { axis: 'u' | 'v'; coord: number; min: number; max: number }[] = []
 
   // 短边优先布线，确保相邻节点保持最干净的直连或单折
   const order = links
@@ -198,7 +306,7 @@ function routeIsoLinks(nodes: SimNode[], links: SimLink[]): string[] {
     }))
     .sort((a, b) => a.dist - b.dist || a.idx - b.idx)
 
-  const paths = new Array<string>(links.length)
+  const chosenRoutes = new Array<IsoPoint[]>(links.length)
 
   for (const { idx } of order) {
     const { source, target } = links[idx]
@@ -206,47 +314,51 @@ function routeIsoLinks(nodes: SimNode[], links: SimLink[]): string[] {
     let bestPorts: [IsoSide, IsoSide] = ['u+', 'u-']
     let bestCost = Infinity
 
-    const lead = 0.28
-
     for (const fs of ISO_SIDES) {
       const fd = ISO_DIR[fs]
       const fKey = `${source.node.id}|${fs}`
       const fUsed = portUse.get(fKey) ?? 0
-      const start = isoPort(source, fs, 0)
-      const p1: IsoPoint = { u: start.u + fd.u * lead, v: start.v + fd.v * lead }
+      // 同一端口多条边沿底座边线切向错开 ±0.12 iso 单位，并逐级延长外伸引导段
+      const fTangent = fUsed === 0 ? 0 : (fUsed % 2 === 1 ? 1 : -1) * Math.ceil(fUsed / 2) * 0.13
+      const fLead = 0.26 + Math.min(fUsed, 3) * 0.14
+      const start = isoPort(source, fs, 0, fTangent)
+      const p1: IsoPoint = { u: start.u + fd.u * fLead, v: start.v + fd.v * fLead }
 
       for (const ts of ISO_SIDES) {
         const td = ISO_DIR[ts]
         const tKey = `${target.node.id}|${ts}`
         const tUsed = portUse.get(tKey) ?? 0
-        // 终点外退 3.5px 令箭头尖端精准落于等轴底座端口边线
-        const end = isoPort(target, ts, 3.5)
-        const p2: IsoPoint = { u: end.u + td.u * lead, v: end.v + td.v * lead }
+        const tTangent = tUsed === 0 ? 0 : (tUsed % 2 === 1 ? 1 : -1) * Math.ceil(tUsed / 2) * 0.13
+        const tLead = 0.26 + Math.min(tUsed, 3) * 0.14
+        // 终点外退 4px 令箭头尖端精准落于等轴底座端口边线
+        const end = isoPort(target, ts, 4, tTangent)
+        const p2: IsoPoint = { u: end.u + td.u * tLead, v: end.v + td.v * tLead }
 
-        // 生成沿等轴 u / v 方向的候选折线（L 形与 Z 形平行通道）
-        const laneShift = ((fUsed + tUsed) % 3 - 1) * 0.16
-        const um = (p1.u + p2.u) / 2 + laneShift
-        const vm = (p1.v + p2.v) / 2 + laneShift
+        // 生成沿等轴 u / v 方向的多通道候选折线（L 形 + 5 档交错 Z 形走廊）
         const candidates: IsoPoint[][] = [
           simplifyIso([start, p1, { u: p2.u, v: p1.v }, p2, end]),
           simplifyIso([start, p1, { u: p1.u, v: p2.v }, p2, end]),
-          simplifyIso([start, p1, { u: um, v: p1.v }, { u: um, v: p2.v }, p2, end]),
-          simplifyIso([start, p1, { u: p1.u, v: vm }, { u: p2.u, v: vm }, p2, end]),
         ]
+        for (const offset of [0, -0.32, 0.32, -0.62, 0.62]) {
+          const um = (p1.u + p2.u) / 2 + offset
+          const vm = (p1.v + p2.v) / 2 + offset
+          candidates.push(simplifyIso([start, p1, { u: um, v: p1.v }, { u: um, v: p2.v }, p2, end]))
+          candidates.push(simplifyIso([start, p1, { u: p1.u, v: vm }, { u: p2.u, v: vm }, p2, end]))
+        }
 
-        // 若起终点在同一条等轴线上且出口朝向一致，优先评估纯直线
-        if (Math.abs(start.u - end.u) < 0.08 || Math.abs(start.v - end.v) < 0.08) {
+        if (Math.abs(start.u - end.u) < 0.06 || Math.abs(start.v - end.v) < 0.06) {
           candidates.unshift(simplifyIso([start, end]))
         }
 
         for (const cand of candidates) {
           if (cand.length < 2) continue
           let len = 0
-          let hits = 0
-          let overlap = 0
+          let bodyHits = 0
+          let labelHits = 0
+          let overlapLen = 0
+          let crossings = 0
           let backtrack = 0
 
-          // 检查折线每段（沿 u 或 v 的直线）是否穿过非端点的节点底座/机身
           for (let i = 1; i < cand.length; i++) {
             const a = cand[i - 1]
             const b = cand[i]
@@ -254,24 +366,62 @@ function routeIsoLinks(nodes: SimNode[], links: SimLink[]): string[] {
             len += segLen
             const sa = fromIso(a)
             const sb = fromIso(b)
-            // 检测首尾段是否反向折回穿过自身端口底座
+
             if (i === 1) {
               const dot = (b.u - a.u) * fd.u + (b.v - a.v) * fd.v
-              if (dot < -1e-4) backtrack += 8
+              if (dot < -1e-4) backtrack += 14
             }
             if (i === cand.length - 1) {
               const dot = (a.u - b.u) * td.u + (a.v - b.v) * td.v
-              if (dot < -1e-4) backtrack += 8
+              if (dot < -1e-4) backtrack += 14
             }
-            for (const ob of obstacles) {
+
+            for (const ob of bodyObstacles) {
               if (ob.id === source.node.id || ob.id === target.node.id) continue
-              if (segIntersectsBox(sa, sb, ob.x0, ob.y0, ob.x1, ob.y1)) hits += 1
+              if (segIntersectsBox(sa, sb, ob.x0, ob.y0, ob.x1, ob.y1)) bodyHits += 1
             }
-            if (segUse.has(quantSeg(a, b))) overlap += 1
+            for (const lb of labelObstacles) {
+              if (lb.id === source.node.id || lb.id === target.node.id) continue
+              if (segIntersectsBox(sa, sb, lb.x0, lb.y0, lb.x1, lb.y1)) labelHits += 1
+            }
+
+            // 检测同轴重合与贴近冲突，强力惩罚线段重叠
+            const alongU = Math.abs(a.v - b.v) < 0.02
+            const axis: 'u' | 'v' = alongU ? 'u' : 'v'
+            const coord = alongU ? (a.v + b.v) / 2 : (a.u + b.u) / 2
+            const sMin = alongU ? Math.min(a.u, b.u) : Math.min(a.v, b.v)
+            const sMax = alongU ? Math.max(a.u, b.u) : Math.max(a.v, b.v)
+            for (const ps of placedIsoSegs) {
+              if (ps.axis !== axis) continue
+              if (Math.abs(ps.coord - coord) < 0.14) {
+                const ov = Math.min(sMax, ps.max) - Math.max(sMin, ps.min)
+                if (ov > 0.04) overlapLen += ov + 0.5
+              }
+            }
+
+            for (const prevSeg of placedScreenSegs) {
+              if (
+                prevSeg.src === source.node.id ||
+                prevSeg.dst === target.node.id ||
+                prevSeg.src === target.node.id ||
+                prevSeg.dst === source.node.id
+              ) {
+                continue
+              }
+              if (segsCross(sa, sb, prevSeg.a, prevSeg.b)) crossings += 1
+            }
           }
 
           const turns = Math.max(0, cand.length - 2)
-          const cost = len * 1.4 + turns * 0.65 + hits * 18 + overlap * 1.8 + (fUsed + tUsed) * 1.25 + backtrack
+          const cost =
+            len * 1.2 +
+            turns * 0.7 +
+            bodyHits * 42 +
+            labelHits * 10 +
+            overlapLen * 11 +
+            crossings * 4.5 +
+            (fUsed + tUsed) * 2.2 +
+            backtrack
           if (cost < bestCost) {
             bestCost = cost
             bestPts = cand
@@ -285,13 +435,21 @@ function routeIsoLinks(nodes: SimNode[], links: SimLink[]): string[] {
     portUse.set(`${source.node.id}|${bestPorts[0]}`, (portUse.get(`${source.node.id}|${bestPorts[0]}`) ?? 0) + 1)
     portUse.set(`${target.node.id}|${bestPorts[1]}`, (portUse.get(`${target.node.id}|${bestPorts[1]}`) ?? 0) + 1)
     for (let i = 1; i < chosen.length; i++) {
-      const k = quantSeg(chosen[i - 1], chosen[i])
-      segUse.set(k, (segUse.get(k) ?? 0) + 1)
+      const a = chosen[i - 1]
+      const b = chosen[i]
+      placedScreenSegs.push({ a: fromIso(a), b: fromIso(b), src: source.node.id, dst: target.node.id })
+      const alongU = Math.abs(a.v - b.v) < 0.02
+      placedIsoSegs.push({
+        axis: alongU ? 'u' : 'v',
+        coord: alongU ? (a.v + b.v) / 2 : (a.u + b.u) / 2,
+        min: alongU ? Math.min(a.u, b.u) : Math.min(a.v, b.v),
+        max: alongU ? Math.max(a.u, b.u) : Math.max(a.v, b.v),
+      })
     }
-    paths[idx] = isoPolylinePath(chosen)
+    chosenRoutes[idx] = chosen
   }
 
-  return paths
+  return separateParallelLanes(chosenRoutes).map(pts => isoPolylinePath(pts, 4.5))
 }
 
 // 由 id 得到稳定的 [-0.5, 0.5) 抖动：同一份数据每次布局一致，刷新时节点不跳
@@ -519,14 +677,14 @@ export function AssetGraph({
                 key={k}
                 id={`iso-arrow-${uid}-${k}`}
                 viewBox="0 0 10 10"
-                refX={8.5}
+                refX={8}
                 refY={5}
-                markerWidth={8}
-                markerHeight={8}
+                markerWidth={6.5}
+                markerHeight={6.5}
                 markerUnits="userSpaceOnUse"
                 orient="auto-start-reverse"
               >
-                <path d="M0,1 L9,5 L0,9 z" fill={col} />
+                <path d="M1,1.5 L8.5,5 L1,8.5 z" fill={col} fillOpacity={0.82} />
               </marker>
             ))}
           </defs>
@@ -602,7 +760,7 @@ export function AssetGraph({
               pointerEvents="none"
             />
 
-            {/* 流量依赖连线（严格沿 30° 等轴矩形 u/v 同方向直折线，无贝塞尔曲线） */}
+            {/* 流量依赖连线（严格沿 30° 等轴矩形 u/v 轴向、错位分离通道、柔化线宽与虚实层次） */}
             {links.map(({ source, target, edge, kind }, idx) => {
               const on = visible(source.node, source.deviceKind) && visible(target.node, target.deviceKind)
               const isSel = !!selected && 'edge' in selected && selected.edge === edge
@@ -611,20 +769,26 @@ export function AssetGraph({
                 (!!focusId && (source.node.id === focusId || target.node.id === focusId))
               const d = linkPaths[idx]
               const stroke = linkStroke(kind, isSel)
-              const width = Math.min(4.2, 1.25 + Math.log10(edge.count + 1) * 0.72) * (isSel ? 1.4 : 1)
-              const dashed =
-                source.node.kind === 'discovered' || target.node.kind === 'discovered'
-                  ? '5 4'
-                  : undefined
+              // 纤细克制线宽（1.3~2.0px），避免粗硬实线压迫画面
+              const width = Math.min(2.05, 1.25 + Math.log10(edge.count + 1) * 0.16) * (isSel ? 1.3 : 1)
+              const isDiscovered = source.node.kind === 'discovered' || target.node.kind === 'discovered'
+              const dashed = isDiscovered
+                ? '2 3.5'
+                : kind === 'ew'
+                  ? '4.5 3.5'
+                  : kind === 'ns'
+                    ? '7 2.5'
+                    : '8 2.5'
               return (
                 <g key={`${edge.from}>${edge.to}`}>
                   <path
                     d={d}
                     fill="none"
                     stroke="var(--iso-stage-bg)"
-                    strokeWidth={width + 2.8}
+                    strokeWidth={width + 3.2}
+                    strokeLinecap="round"
                     strokeLinejoin="round"
-                    strokeOpacity={on ? 0.88 : 0}
+                    strokeOpacity={on ? 0.9 : 0}
                     pointerEvents="none"
                   />
                   <path
@@ -632,9 +796,10 @@ export function AssetGraph({
                     fill="none"
                     stroke={stroke}
                     strokeWidth={width}
+                    strokeLinecap="round"
                     strokeLinejoin="round"
-                    strokeDasharray={dashed}
-                    strokeOpacity={on ? (isFocusEdge ? 0.96 : 0.72) : 0.1}
+                    strokeDasharray={isSel ? undefined : dashed}
+                    strokeOpacity={on ? (isFocusEdge ? 0.94 : kind === 'ew' ? 0.56 : 0.68) : 0.1}
                     markerEnd={`url(#iso-arrow-${uid}-${isSel ? 'sel' : kind})`}
                     style={{ cursor: 'pointer', transition: 'stroke-opacity 0.15s' }}
                     onClick={click({ edge, from: source.node, to: target.node })}
@@ -644,7 +809,8 @@ export function AssetGraph({
                       d={d}
                       className="iso-flow-trace"
                       stroke={stroke}
-                      strokeWidth={Math.max(1.8, width * 0.85)}
+                      strokeWidth={Math.max(1.5, width * 0.9)}
+                      strokeLinecap="round"
                       strokeLinejoin="round"
                       pathLength={100}
                     />
@@ -863,7 +1029,7 @@ export function AssetGraph({
           {presentEdgeKinds.has('ns') && (
             <span className="iso-line-key">
               <svg width="24" height="10" viewBox="0 0 24 10" aria-hidden="true">
-                <line x1="1" y1="5" x2="23" y2="5" stroke={nsColor} strokeWidth="2" strokeLinecap="round" />
+                <line x1="1" y1="5" x2="23" y2="5" stroke={nsColor} strokeWidth="1.6" strokeDasharray="7 2.5" strokeLinecap="round" />
               </svg>
               {t('isoLinkNS')}
             </span>
@@ -871,7 +1037,7 @@ export function AssetGraph({
           {presentEdgeKinds.has('annotated') && (
             <span className="iso-line-key">
               <svg width="24" height="10" viewBox="0 0 24 10" aria-hidden="true">
-                <line x1="1" y1="5" x2="23" y2="5" stroke={annotatedColor} strokeWidth="2" strokeLinecap="round" />
+                <line x1="1" y1="5" x2="23" y2="5" stroke={annotatedColor} strokeWidth="1.6" strokeDasharray="8 2.5" strokeLinecap="round" />
               </svg>
               {t('isoLinkAnnotated')}
             </span>
@@ -879,7 +1045,7 @@ export function AssetGraph({
           {presentEdgeKinds.has('ew') && (
             <span className="iso-line-key">
               <svg width="24" height="10" viewBox="0 0 24 10" aria-hidden="true">
-                <line x1="1" y1="5" x2="23" y2="5" stroke={ewColor} strokeWidth="2" strokeLinecap="round" />
+                <line x1="1" y1="5" x2="23" y2="5" stroke={ewColor} strokeWidth="1.5" strokeDasharray="4.5 3.5" strokeLinecap="round" />
               </svg>
               {t('isoLinkEW')}
             </span>
