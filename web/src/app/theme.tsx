@@ -132,8 +132,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
               cellPaddingInlineSM: 10,
               headerSortActiveBg: dark ? '#151c27' : '#eef2f7',
               headerSortHoverBg: dark ? '#151c27' : '#eef2f7',
-              rowSelectedBg: dark ? 'rgba(91,155,255,.14)' : 'rgba(21,94,239,.07)',
-              rowSelectedHoverBg: dark ? 'rgba(91,155,255,.2)' : 'rgba(21,94,239,.11)',
+              rowSelectedBg: dark ? '#1f2c42' : '#eff4fe',
+              rowSelectedHoverBg: dark ? '#243551' : '#e5edfd',
             },
             Descriptions: { itemPaddingBottom: 8 },
             Button: {
